@@ -41,6 +41,9 @@ impl TorrentsTableRecord {
                     .only_files
                     .map(|v| v.into_iter().map(|v| v as usize).collect()),
                 is_paused: self.is_paused,
+                // No DB column for the meta-share streaming-only flag; the
+                // postgres backend isn't used by meta-share. Default to false.
+                streaming_only: false,
             },
         ))
     }

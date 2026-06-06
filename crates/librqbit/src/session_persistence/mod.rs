@@ -30,6 +30,10 @@ pub struct SerializedTorrent {
     output_folder: PathBuf,
     only_files: Option<Vec<usize>>,
     is_paused: bool,
+    /// Streaming-only mode (meta-share patch). `#[serde(default)]` so torrent
+    /// state files written before this patch still deserialize (as `false`).
+    #[serde(default)]
+    streaming_only: bool,
 }
 
 impl SerializedTorrent {
@@ -59,6 +63,7 @@ impl SerializedTorrent {
             ),
             only_files: self.only_files,
             overwrite: true,
+            streaming_only: self.streaming_only,
             ..Default::default()
         };
 

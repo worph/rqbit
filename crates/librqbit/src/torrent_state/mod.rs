@@ -118,6 +118,10 @@ pub(crate) struct ManagedTorrentOptions {
     pub disk_write_queue: Option<DiskWorkQueueSender>,
     pub ratelimits: LimitsConfig,
     pub initial_peers: Vec<SocketAddr>,
+    /// Streaming-only mode (meta-share patch). See `AddTorrentOptions::streaming_only`.
+    /// Read by the piece picker (`reserve_next_needed_piece`) to suppress the
+    /// whole-file natural-order download.
+    pub streaming_only: bool,
     #[cfg(feature = "disable-upload")]
     pub _disable_upload: bool,
 }

@@ -240,6 +240,16 @@ pub struct AddTorrentOptions {
     /// An explicit list of file IDs to download.
     /// To see the file indices, run with "list_only".
     pub only_files: Option<Vec<usize>>,
+    /// Streaming-only mode (meta-share patch). When set, the piece picker
+    /// fetches ONLY the pieces the active `FileStream`(s) need (the read head
+    /// plus the per-stream lookahead window) and never falls through to the
+    /// whole-file "natural order" download. With no open stream, nothing is
+    /// fetched. This makes byte traffic strictly read-driven for on-demand
+    /// playback, instead of selecting a file via `only_files` and downloading
+    /// it in its entirety. Independent of `only_files`/`only_files_regex`,
+    /// which still gate *which* files are eligible.
+    #[serde(default)]
+    pub streaming_only: bool,
     /// Allow writing on top of existing files, including when resuming a torrent.
     /// You probably want to set it, however for safety it's not default.
     #[serde(default)]
@@ -1167,6 +1177,7 @@ impl Session {
                     disk_write_queue: self.disk_write_tx.clone(),
                     ratelimits: opts.ratelimits,
                     initial_peers: opts.initial_peers.clone().unwrap_or_default(),
+                    streaming_only: opts.streaming_only,
                     #[cfg(feature = "disable-upload")]
                     _disable_upload: self._disable_upload,
                 },

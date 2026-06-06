@@ -1247,8 +1247,20 @@ impl PeerHandler {
                             !chunk_tracker.is_piece_have(*pid)
                                 && !g.inflight_pieces.contains_key(pid)
                         });
+                    // Streaming-only mode (meta-share patch): never fall through
+                    // to the whole-file "natural order" pieces — fetch only what
+                    // the active stream(s) need. `.take(0)` zeroes the natural
+                    // side while keeping the iterator type identical to the
+                    // normal path. With no open stream, `priority_streamed_pieces`
+                    // is empty too, so nothing is reserved (read-driven traffic).
+                    let natural_order_cap = if self.state.shared.options.streaming_only {
+                        0
+                    } else {
+                        usize::MAX
+                    };
                     let natural_order_pieces = chunk_tracker
-                        .iter_queued_pieces(&g.file_priorities, &self.state.metadata.file_infos);
+                        .iter_queued_pieces(&g.file_priorities, &self.state.metadata.file_infos)
+                        .take(natural_order_cap);
                     for n in priority_streamed_pieces.chain(natural_order_pieces) {
                         if bf.get(n.get() as usize).map(|v| *v) == Some(true) {
                             n_opt = Some(n);
