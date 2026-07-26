@@ -147,7 +147,10 @@ impl JsonSessionPersistenceStore {
             torrent_bytes: Default::default(),
             only_files: torrent.only_files().clone(),
             is_paused: torrent.is_paused(),
-            streaming_only: torrent.shared().options.streaming_only,
+            // Reads the live (runtime-mutable) value, so a torrent that meta-share
+            // committed to a full download persists as committed and resumes that
+            // way after a restart.
+            streaming_only: torrent.streaming_only(),
             output_folder: torrent.shared().options.output_folder.clone(),
         };
 

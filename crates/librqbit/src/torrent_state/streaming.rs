@@ -347,7 +347,13 @@ impl ManagedTorrent {
             spawner: BlockingSpawner::default(),
             metadata,
         };
-        s.torrent.maybe_reconnect_needed_peers_for_file(file_id);
+        // Register the stream BEFORE waking peers. `TorrentStateLive::task_peer_adder`
+        // parks incoming peers while `nothing_left_to_fetch()` holds, and for a
+        // streaming_only torrent that predicate is exactly "no stream is registered".
+        // Reconnecting first leaves a window where the peers we just re-queued get
+        // drained and parked again before this insert lands — and nothing would
+        // re-wake them until the *next* stream opens, so playback would stall with
+        // zero peers.
         streams.streams.insert(
             s.stream_id,
             StreamState {
@@ -358,6 +364,7 @@ impl ManagedTorrent {
                 file_abs_offset: fd_offset,
             },
         );
+        s.torrent.maybe_reconnect_needed_peers_for_file(file_id);
 
         debug!(stream_id = s.stream_id, file_id, "started stream");
 

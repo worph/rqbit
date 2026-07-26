@@ -8,6 +8,7 @@ pub mod utils;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -121,7 +122,12 @@ pub(crate) struct ManagedTorrentOptions {
     /// Streaming-only mode (meta-share patch). See `AddTorrentOptions::streaming_only`.
     /// Read by the piece picker (`reserve_next_needed_piece`) to suppress the
     /// whole-file natural-order download.
-    pub streaming_only: bool,
+    ///
+    /// Atomic because it is **runtime-mutable**: meta-share starts a torrent in
+    /// streaming-only mode for on-demand playback, then flips it off once the
+    /// viewer commits to the title so the remainder fills in the background.
+    /// See [`ManagedTorrent::set_streaming_only`].
+    pub streaming_only: AtomicBool,
     #[cfg(feature = "disable-upload")]
     pub _disable_upload: bool,
 }
@@ -244,6 +250,45 @@ impl ManagedTorrent {
 
     pub fn only_files(&self) -> Option<Vec<usize>> {
         self.locked.read().only_files.clone()
+    }
+
+    /// Is this torrent in streaming-only mode (meta-share patch)?
+    pub fn streaming_only(&self) -> bool {
+        self.shared.options.streaming_only.load(Ordering::Relaxed)
+    }
+
+    /// Switch streaming-only mode on or off at runtime (meta-share patch).
+    ///
+    /// Turning it **off** commits the torrent to downloading its whole selected
+    /// file set: the piece picker's natural-order fallback is re-enabled, so
+    /// pieces keep being fetched with no reader driving them. The live stream's
+    /// `priority_streamed_pieces` still come first in the picker's chain, so an
+    /// in-flight playback read head is never starved by the backfill.
+    ///
+    /// Waking the peers is the load-bearing half. A streaming_only torrent with
+    /// no open stream answers `nothing_left_to_fetch()`, which makes
+    /// `task_peer_adder` park every peer it is handed
+    /// (`mark_peer_not_needed`) and stop dialing. Clearing the flag changes that
+    /// predicate, but nothing re-queues the peers already parked — the adder
+    /// only re-evaluates when a *new* peer arrives, so without this the torrent
+    /// would sit at zero peers until the next stream opened. So we explicitly
+    /// reconnect them, exactly as opening a stream does.
+    ///
+    /// Not persisted here — the session persistence store reads the flag when it
+    /// next writes the torrent's state file.
+    pub fn set_streaming_only(&self, streaming_only: bool) {
+        let was = self
+            .shared
+            .options
+            .streaming_only
+            .swap(streaming_only, Ordering::Relaxed);
+        if was && !streaming_only {
+            self.with_state(|state| {
+                if let ManagedTorrentState::Live(l) = &state {
+                    l.reconnect_all_not_needed_peers();
+                }
+            });
+        }
     }
 
     pub fn with_state<R>(&self, f: impl FnOnce(&ManagedTorrentState) -> R) -> R {

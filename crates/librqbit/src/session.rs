@@ -1177,7 +1177,7 @@ impl Session {
                     disk_write_queue: self.disk_write_tx.clone(),
                     ratelimits: opts.ratelimits,
                     initial_peers: opts.initial_peers.clone().unwrap_or_default(),
-                    streaming_only: opts.streaming_only,
+                    streaming_only: std::sync::atomic::AtomicBool::new(opts.streaming_only),
                     #[cfg(feature = "disable-upload")]
                     _disable_upload: self._disable_upload,
                 },

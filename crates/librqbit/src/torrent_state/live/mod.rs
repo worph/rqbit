@@ -566,8 +566,8 @@ impl TorrentStateLive {
         let state = self;
         loop {
             let addr = peer_queue_rx.recv().await.context("torrent closed")?;
-            if state.shared.options.disable_upload() && state.is_finished_and_no_active_streams() {
-                debug!("ignoring peer {} as we are finished", addr);
+            if state.nothing_left_to_fetch() {
+                debug!("ignoring peer {} as we have nothing left to fetch", addr);
                 state.peers.mark_peer_not_needed(addr);
                 continue;
             }
@@ -770,6 +770,31 @@ impl TorrentStateLive {
             && !self.has_active_streams_unfinished_files(
                 &self.lock_read("is_finished_and_dont_need_peers"),
             )
+    }
+
+    /// Is there any reason left to *initiate* peer connections?
+    ///
+    /// Only ever suppresses outgoing dials — incoming peers are still accepted and
+    /// still served, so a torrent that answers `true` keeps seeding. It just stops
+    /// hunting the swarm for peers it has nothing to ask.
+    ///
+    /// Two ways to have nothing left to fetch:
+    ///
+    /// - **streaming_only** (meta-share patch): the torrent is *never* "finished" —
+    ///   only the ranges a reader asks for are ever fetched, so `is_finished()` stays
+    ///   false forever and the check below can never fire. For these, "nobody is
+    ///   streaming" *is* the done state: there is no background download to feed, so
+    ///   every dial is pure waste. Without this, a seeding-only session refills its
+    ///   per-torrent peer budget from the DHT forever; dials that time out release
+    ///   their slot instantly, so an unreachable swarm becomes a busy-loop of pending
+    ///   connections whose timers dominate the tokio timer wheel.
+    /// - **upload disabled**: the historic case — we have every selected piece and
+    ///   won't upload, so peers are useless to us.
+    fn nothing_left_to_fetch(&self) -> bool {
+        if self.shared.options.streaming_only.load(Ordering::Relaxed) {
+            return self.streams.streamed_file_ids().next().is_none();
+        }
+        self.shared.options.disable_upload() && self.is_finished_and_no_active_streams()
     }
 
     fn on_piece_completed(&self, id: ValidPieceIndex) -> anyhow::Result<()> {
@@ -1253,7 +1278,18 @@ impl PeerHandler {
                     // side while keeping the iterator type identical to the
                     // normal path. With no open stream, `priority_streamed_pieces`
                     // is empty too, so nothing is reserved (read-driven traffic).
-                    let natural_order_cap = if self.state.shared.options.streaming_only {
+                    //
+                    // Read atomically on every reservation, so meta-share flipping
+                    // the flag off mid-torrent (`set_streaming_only`) takes effect
+                    // on the very next piece pick — that is the whole mechanism
+                    // behind committing a watched title to a full download.
+                    let natural_order_cap = if self
+                        .state
+                        .shared
+                        .options
+                        .streaming_only
+                        .load(Ordering::Relaxed)
+                    {
                         0
                     } else {
                         usize::MAX
