@@ -112,11 +112,11 @@ use super::{
     ManagedTorrentShared, TorrentMetadata,
 };
 
-#[derive(Debug)]
 /// How long another peer may hold the piece a stream is blocked on before a
 /// peer that has it takes it over (meta-share patch, `try_steal_stream_piece`).
 const STREAM_STEAL_AFTER: Duration = Duration::from_secs(3);
 
+#[derive(Debug)]
 struct InflightPiece {
     peer: PeerHandle,
     started: Instant,
