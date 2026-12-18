@@ -113,6 +113,10 @@ use super::{
 };
 
 #[derive(Debug)]
+/// How long another peer may hold the piece a stream is blocked on before a
+/// peer that has it takes it over (meta-share patch, `try_steal_stream_piece`).
+const STREAM_STEAL_AFTER: Duration = Duration::from_secs(3);
+
 struct InflightPiece {
     peer: PeerHandle,
     started: Instant,
@@ -1323,6 +1327,72 @@ impl PeerHandler {
             .map(|r| r.flatten())
     }
 
+    /// Take over the piece a stream is blocked on when another peer has held
+    /// it too long (meta-share patch).
+    ///
+    /// `try_steal_old_slow_piece` judges every in-flight piece against a
+    /// multiple of *this* peer's average piece time, and does nothing until
+    /// this peer has finished a piece. While the torrent downloads in natural
+    /// order a peer always finds a piece to reserve, so only the 10x check
+    /// runs. A slow peer holding the reader's piece therefore held the player
+    /// for 7 s with 19 peers and ~220 s with 2 (Deck #974): the piece a player
+    /// waits on was treated like any other.
+    ///
+    /// Here the reader's piece is taken over after `STREAM_STEAL_AFTER`, or
+    /// after twice this peer's average when that is longer, and a peer with no
+    /// finished piece may take it too. Only from a peer other than us, only if
+    /// we have the piece, and never while its holder is writing it to disk.
+    fn try_steal_stream_piece(&self) -> Option<ValidPieceIndex> {
+        let waiting = self.state.streams.waiting_pieces(&self.state.lengths);
+        if waiting.is_empty() {
+            return None;
+        }
+        let threshold = self
+            .counters
+            .average_piece_download_time()
+            .map_or(STREAM_STEAL_AFTER, |avg| (avg * 2).max(STREAM_STEAL_AFTER));
+
+        let (stolen_idx, from_peer) = self
+            .state
+            .peers
+            .with_live_mut(self.addr, "try_steal_stream_piece", |live| {
+                if self.locked.read().i_am_choked {
+                    return None;
+                }
+                let mut g = self.state.lock_write("try_steal_stream_piece");
+                for idx in waiting {
+                    if live.bitfield.get(idx.get() as usize).map(|v| *v) != Some(true) {
+                        continue;
+                    }
+                    let Some(req) = g.inflight_pieces.get_mut(&idx) else {
+                        continue;
+                    };
+                    if req.peer == self.addr || req.started.elapsed() < threshold {
+                        continue;
+                    }
+                    if self.state.per_piece_locks[idx.get_usize()].try_write().is_none() {
+                        continue;
+                    }
+                    debug!(
+                        "will steal streamed piece {} from {}: elapsed {:?}, threshold {:?}",
+                        idx,
+                        req.peer,
+                        req.started.elapsed(),
+                        threshold
+                    );
+                    let old = req.peer;
+                    req.peer = self.addr;
+                    req.started = Instant::now();
+                    return Some((idx, old));
+                }
+                None
+            })
+            .flatten()?;
+
+        self.state.peers.on_steal(from_peer, self.addr, stolen_idx);
+        Some(stolen_idx)
+    }
+
     /// Try to steal a piece from a slower peer. Threshold is
     /// "how many times is my average download speed faster to be able to steal".
     ///
@@ -1535,8 +1605,10 @@ impl PeerHandler {
             // Then try get the next one in queue.
             // Afterwards means we are close to completion, try stealing more aggressively.
             let new_piece_notify = self.state.new_pieces_notify.notified();
+            // The piece a stream is blocked on comes first (meta-share patch).
             let next = match self
-                .try_steal_old_slow_piece(10.)
+                .try_steal_stream_piece()
+                .or_else(|| self.try_steal_old_slow_piece(10.))
                 .map_or_else(|| self.reserve_next_needed_piece(), |v| Ok(Some(v)))?
                 .or_else(|| self.try_steal_old_slow_piece(3.))
             {
