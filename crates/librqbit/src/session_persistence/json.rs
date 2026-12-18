@@ -105,6 +105,14 @@ impl JsonSessionPersistenceStore {
             .await
             .with_context(|| format!("error writing {tmp_filename:?}"))?;
         trace!(?tmp_filename, "wrote to temp file");
+        // meta-share patch: make the bytes durable BEFORE the rename publishes
+        // them. Without it a crash right after the rename can leave a 0-byte
+        // session.json (the rename reached disk, the data did not), and the next
+        // start fails forever with "EOF while parsing" — watch.nsl.sh,
+        // 2026-12-14, every torrent unreachable for four days.
+        tmp.sync_all()
+            .await
+            .with_context(|| format!("error syncing {tmp_filename:?}"))?;
 
         tokio::fs::rename(&tmp_filename, &self.db_filename)
             .await
@@ -233,6 +241,10 @@ impl BitVFactory for JsonSessionPersistenceStore {
         tokio::io::copy(&mut b.as_raw_slice(), &mut dst)
             .await
             .context("error writing bitslice to {filename:?}")?;
+        // meta-share patch: durable before published (see `flush`).
+        dst.sync_all()
+            .await
+            .with_context(|| format!("error syncing {tmp_filename:?}"))?;
         tokio::fs::rename(&tmp_filename, &filename)
             .await
             .with_context(|| format!("error renaming {tmp_filename:?} to {filename:?}"))?;
