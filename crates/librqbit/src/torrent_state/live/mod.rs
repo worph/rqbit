@@ -894,7 +894,12 @@ impl TorrentStateLive {
         let mut interval = tokio::time::interval(PEX_MESSAGE_INTERVAL);
 
         loop {
-            interval.tick().await;
+            // The peer may leave while there is nothing to tell it. Without this the
+            // task, its channel and the torrent state it holds outlive the connection.
+            tokio::select! {
+                _ = interval.tick() => {}
+                _ = tx.closed() => return Ok(()),
+            }
 
             {
                 let live_peers = self.peers.live_outgoing_peers.read();
